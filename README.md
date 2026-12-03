@@ -10,20 +10,17 @@ Conecta directamente al broker MQTT mediante **WebSocket** (ws:// o wss://) usan
 
 | Característica | Descripción |
 |---|---|
-| **Gestor de conexiones** | Guarda y carga múltiples perfiles de broker (host, puerto, TLS, autenticación, MQTT v3/v5) |
-| **Conexión por WebSocket** | Conexión directa desde el navegador al broker mediante ws:// o wss:// |
-| **TLS con certificados de cliente (mTLS)** | Al seleccionar `wss://`, permite cargar certificados CA, CRT y KEY en formato PEM, CRT o DER. Los ficheros se leen en el navegador, se valida su contenido y se convierten a PEM si es necesario |
-| **Árbol de topics** | Vista jerárquica, colapsable y con scroll bidireccional de todos los topics |
-| **Métricas en árbol** | Doble badge para nodos con hijos (conteo de subtopics + total de mensajes) y badge único para hojas |
-| **Botón de Reinicio** | Opción "Reset counters" para restablecer las métricas de mensajes |
-| **Panel de detalle** | Muestra el último valor, ruta del topic, QoS, flag retained y timestamp |
-| **Historial de mensajes** | Lista scrollable de todos los payloads recibidos para el topic seleccionado |
-| **Panel de publicación** | Publica en cualquier topic con QoS, retain flag y payload raw/JSON |
-| **Filtro de topics** | Búsqueda y filtrado en tiempo real sobre el árbol |
-| **Resaltado JSON/XML** | Pretty-print y coloreado de payloads JSON y XML |
-| **Barra de estado** | Total de topics y contador de mensajes/segundo |
-| **Limpieza al desconectar** | Al desconectar del broker se borra todo el estado (topics, mensajes, stats) y se reabre el diálogo de conexión |
-| **Persistencia local** | Los perfiles se guardan en localStorage del navegador (los certificados no se persisten por seguridad) |
+| **Gestor de conexiones** | Guarda múltiples perfiles de broker (host, puerto, protocolo, ruta WebSocket, autenticación, MQTT 3.1.1/5) |
+| **Conexión por WebSocket** | Conexión directa desde el navegador mediante `ws://` o `wss://` |
+| **Modo solo lectura** | Activado por defecto en cada perfil: impide publicar y borrar mensajes retenidos |
+| **Reconexión** | Si se pierde la conexión se conservan los datos y se reintenta; el botón *Disconnect* detiene los reintentos |
+| **Árbol de topics** | Vista jerárquica, colapsable y manejable con teclado |
+| **Métricas en árbol** | Nodos con hijos: topics descendientes y mensajes del subárbol. Hojas: mensajes recibidos |
+| **Detalle y formato** | JSON y XML indentados y coloreados sin alterar los datos; los payloads binarios se muestran en hexadecimal |
+| **Historial** | Hasta 200 mensajes por topic, con diferencias respecto al anterior |
+| **Publicación** | QoS, retain y confirmación antes de modificar mensajes retenidos |
+| **Avisos** | Suscripciones rechazadas por el broker y límites de memoria alcanzados |
+| **Adaptable** | Diseño para pantallas estrechas y tema claro/oscuro |
 
 ---
 
@@ -37,6 +34,7 @@ Conecta directamente al broker MQTT mediante **WebSocket** (ws:// o wss://) usan
 | MQTT | mqtt.js (WebSocket) |
 | Estado global | Zustand |
 | Persistencia | localStorage |
+| Tests y calidad | Vitest, ESLint |
 | Servidor | NGINX (producción) |
 
 ---
@@ -48,17 +46,25 @@ mqtt-explorer-web/
 ├── index.html                 # Entry point HTML (Vite)
 ├── vite.config.ts             # Configuración de Vite
 ├── nginx.conf                 # Configuración de NGINX para producción
+├── security-headers.inc       # Cabeceras de seguridad (CSP, etc.)
+├── eslint.config.js
 ├── Dockerfile                # Imagen Docker (build + NGINX)
 ├── package.json
 ├── tsconfig.json
 └── src/
     ├── main.tsx               # Bootstrap de React
+    ├── version.ts             # Versión visible (v.AAAAMMDD)
     ├── App.tsx                # Componente raíz
     ├── index.css              # Estilos globales
-    ├── lib/
-    │   └── mqttClient.ts      # Cliente MQTT para navegador (WebSocket)
+    ├── lib/                    # Lógica sin interfaz
+    │   ├── mqttClient.ts       # Ciclo de vida de la conexión (mqtt.js)
+    │   ├── validation.ts       # Validación de formulario y URL del broker
+    │   ├── payload.ts          # Decodificación texto/binario
+    │   ├── format.ts           # Formateo y resaltado JSON/XML
+    │   ├── diff.ts             # Diferencias entre mensajes
+    │   └── clipboard.ts        # Copiar, también por HTTP
     ├── store/
-    │   ├── mqttStore.ts        # Estado global MQTT (Zustand)
+    │   ├── mqttStore.ts        # Árbol, historial y estadísticas (Zustand)
     │   ├── profileStore.ts     # Perfiles de conexión (localStorage)
     │   └── themeStore.ts       # Tema light/dark
     ├── components/
@@ -78,12 +84,12 @@ mqtt-explorer-web/
 
 ## Requisitos del broker
 
-El navegador **no puede** abrir conexiones TCP directas (mqtt://), solo WebSocket. El broker debe tener un endpoint WebSocket habilitado:
+El navegador **no puede** abrir conexiones TCP directas (mqtt://), solo WebSocket. El broker debe tener un endpoint WebSocket habilitado. Algunos exigen una ruta concreta (campo *WebSocket Path*):
 
 - **Mosquitto**: añadir `listener 9001` y `protocol websockets`
-- **HiveMQ**: el broker público `broker.hivemq.com:8884` (wss) está disponible
-- **EMQX**: el broker público `broker.emqx.io:8084` (wss) está disponible
-- **Mosquitto test**: `test.mosquitto.org:8081` (wss) está disponible
+- **HiveMQ**: el broker público `broker.hivemq.com:8884` (wss, ruta `/mqtt`)
+- **EMQX**: el broker público `broker.emqx.io:8084` (wss, ruta `/mqtt`)
+- **Mosquitto test**: `test.mosquitto.org:8081` (wss)
 
 ---
 
@@ -93,15 +99,21 @@ El navegador **no puede** abrir conexiones TCP directas (mqtt://), solo WebSocke
 # Instalar dependencias
 npm install
 
-# Servidor de desarrollo (http://localhost:5173)
+# Servidor de desarrollo (http://localhost:5173/mqtt-explorer/)
 npm run dev
 
-# Build de producción (genera dist/)
+# Comprobaciones
+npm run lint
+npm test
+
+# Build de producción (comprueba tipos y genera dist/)
 npm run build
 
 # Preview del build
 npm run preview
 ```
+
+El servidor de desarrollo solo escucha en `localhost`. Para abrirlo a la red: `npm run dev -- --host`.
 
 ---
 
@@ -133,6 +145,7 @@ sudo cp -r dist/* /usr/share/nginx/html/mqtt-explorer/
 
 # Copiar configuración
 sudo cp nginx.conf /etc/nginx/conf.d/default.conf
+sudo cp security-headers.inc /etc/nginx/security-headers.inc
 
 # Recargar NGINX
 sudo nginx -s reload
@@ -140,38 +153,35 @@ sudo nginx -s reload
 
 ### Opción 3: Cualquier servidor estático
 
-El directorio `dist/` después de `npm run build` contiene archivos estáticos con rutas prefijadas con `/mqtt-explorer/`. Se puede servir con cualquier servidor web (NGINX, Apache, Caddy, `python -m http.server`, etc.) montando `dist/` en la ruta `/mqtt-explorer/`.
+El directorio `dist/` después de `npm run build` contiene archivos estáticos con rutas prefijadas con `/mqtt-explorer/`. Se puede servir con cualquier servidor web (NGINX, Apache, Caddy, `python -m http.server`, etc.) montando `dist/` en la ruta `/mqtt-explorer/`. Conviene replicar las cabeceras de `security-headers.inc`.
 
 ---
 
-## TLS y certificados de cliente (mTLS)
+## Seguridad
 
-Al seleccionar el protocolo `wss://` (conexión cifrada), el diálogo de conexión muestra una sección **TLS / Client Certificates** donde se pueden cargar tres ficheros:
+### TLS y certificados de cliente (mTLS)
 
-| Fichero | Extensiones aceptadas | Propósito |
-|---|---|---|
-| **CA Certificate** | `.pem`, `.crt`, `.cer` | Certificado de la CA que firma el certificado del broker |
-| **Client Certificate** | `.pem`, `.crt`, `.cer` | Certificado de cliente para autenticación mTLS |
-| **Client Key** | `.key`, `.pem` | Clave privada del cliente |
+El TLS de `wss://` lo gestiona **el navegador**, no la aplicación: JavaScript no puede indicar CA, certificado de cliente ni desactivar la validación en una conexión WebSocket.
 
-### Formatos soportados
+- El certificado del broker debe ser de confianza para el navegador. Con una CA propia, instálala en el sistema o en el navegador.
+- Para mTLS, instala el certificado de cliente (PKCS#12) en el sistema o en el navegador; lo presentará cuando el broker lo pida.
 
-- **PEM** (texto): se lee directamente con `FileReader.readAsText()`.
-- **DER** (binario): se detecta automáticamente y se convierte a Base64/PEM.
+### Credenciales
 
-### Validación de contenido
+- La contraseña solo se guarda si marcas *Remember password*, y queda **sin cifrar** en `localStorage`.
+- `localStorage` es común a todo el origen (esquema, host y puerto), aunque cambie la ruta. No sirvas desde el mismo origen aplicaciones en las que no confíes.
+- Los perfiles de versiones anteriores se migran al abrir la aplicación: se eliminan los certificados o claves que hubieran quedado guardados, y las contraseñas ya guardadas se conservan.
 
-- Los ficheros **CA** y **CRT** deben contener un bloque `-----BEGIN CERTIFICATE-----`.
-- El fichero **KEY** debe contener un bloque `-----BEGIN ... PRIVATE KEY-----`.
+### Cabeceras HTTP
 
-Si el contenido no coincide con el tipo esperado, se muestra un error y no se carga el fichero.
+`security-headers.inc` define una Content-Security-Policy estricta, `nosniff`, `X-Frame-Options` y `Referrer-Policy`. La app no carga nada de terceros (las fuentes van incluidas).
 
-### Seguridad
+### Recomendaciones para el broker y el despliegue
 
-- El contenido PEM de los certificados se mantiene **en memoria** durante la sesión.
-- **No se persisten** en `localStorage`. Solo se guarda el nombre del fichero para referencia visual.
-- Al recargar la página, los certificados deben volver a seleccionarse.
+La aplicación no puede proteger el broker. Conviene:
 
-### Limitación del navegador
-
-La API WebSocket del navegador no permite pasar certificados de cliente (mTLS) directamente desde JavaScript. Esta funcionalidad depende de que el navegador soporte la API `crypto.subtle` o que mqtt.js pueda negociar los certificados a través del WebSocket. Para entornos de producción con mTLS estricto, se recomienda usar un proxy inverso (ej. NGINX) que termine la conexión TLS con los certificados de cliente.
+1. Exigir autenticación (`allow_anonymous false`) y definir ACL.
+2. Cifrar el WebSocket (`wss://`) y servir la app por HTTPS, **en este orden**:
+   1. Habilitar `wss` en el broker (listener TLS, o un proxy inverso `/mqtt` hacia el listener WebSocket).
+   2. Comprobar que los perfiles conectan con `wss://`.
+   3. Servir la app por HTTPS. A partir de ahí el navegador bloquea `ws://`.

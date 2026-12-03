@@ -1,79 +1,73 @@
+import { memo } from 'react'
 import { useMqttStore } from '../store/mqttStore'
+import { previewPayload } from '../lib/format'
 import type { TopicNode } from '../types'
 
 interface TreeNodeProps {
   node: TopicNode
   depth: number
+  filter: string
 }
 
-/** Cuenta recursivamente el total de topics hijos directos e indirectos */
-function countDescendantTopics(node: TopicNode): number {
-  let count = 0
+function matchesFilter(node: TopicNode, filter: string): boolean {
+  if (!filter) return true
+  if (node.fullPath.toLowerCase().includes(filter)) return true
   for (const child of node.children.values()) {
-    count += 1 + countDescendantTopics(child)
+    if (matchesFilter(child, filter)) return true
   }
-  return count
+  return false
 }
 
+function visibleNodes(nodes: Map<string, TopicNode>, filter: string): TopicNode[] {
+  return Array.from(nodes.values())
+    .filter((node) => matchesFilter(node, filter))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
 
-function TreeNodeComponent({ node, depth }: TreeNodeProps) {
-  const { selectedTopic, selectTopic, toggleExpand, filterText } = useMqttStore()
+/** Mueve el foco a la fila anterior o siguiente del árbol */
+function focusSibling(row: HTMLElement, step: number) {
+  const rows = Array.from(row.closest('.topic-tree')?.querySelectorAll<HTMLElement>('.tree-node-row') ?? [])
+  rows[rows.indexOf(row) + step]?.focus()
+}
+
+// Memorizado: el store solo cambia la identidad de los nodos afectados
+const TreeNodeComponent = memo(function TreeNodeComponent({ node, depth, filter }: TreeNodeProps) {
+  const isSelected = useMqttStore((s) => s.selectedTopic === node.fullPath)
+  const selectTopic = useMqttStore((s) => s.selectTopic)
+  const toggleExpand = useMqttStore((s) => s.toggleExpand)
 
   const hasChildren = node.children.size > 0
-  const isSelected = selectedTopic === node.fullPath
-
-  // Filter and sort children
-  const visibleChildren = Array.from(node.children.values())
-    .filter(child => {
-      if (!filterText) return true
-      return matchesFilter(child, filterText)
-    })
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  const isExpanded = filterText ? true : node.isExpanded
-  const hasVisibleChildren = visibleChildren.length > 0
-
-  // Stats for badges
-  // node.messageCount holds the accumulated total for the whole subtree
-  // (ensureNode increments every ancestor on each incoming message),
-  // including messages received directly by this node itself.
-  const childTopicCount = hasChildren ? countDescendantTopics(node) : 0
-  const subtreeMessageCount = node.messageCount
-
-  const handleRowClick = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    selectTopic(node.fullPath)
-  }
+  const isExpanded = filter ? true : node.isExpanded
+  const visibleChildren = hasChildren && isExpanded ? visibleNodes(node.children, filter) : []
+  const shortValue = node.latestMessage
+    ? node.latestMessage.isBinary ? '(binary)' : previewPayload(node.latestMessage.payload)
+    : ''
 
   const handleToggleClick = (e: React.MouseEvent) => {
     e.stopPropagation()
     toggleExpand(node.fullPath)
   }
 
-  // Determine short value string to show in tree row
-  let shortValue = ''
-  if (node.latestMessage) {
-    const payload = node.latestMessage.payload
-    if (payload.trim().startsWith('{') || payload.trim().startsWith('[')) {
-      try {
-        const obj = JSON.parse(payload)
-        shortValue = JSON.stringify(obj)
-      } catch {
-        shortValue = payload
-      }
-    } else {
-      shortValue = payload
-    }
-    if (shortValue.length > 30) {
-      shortValue = shortValue.slice(0, 30) + '...'
-    }
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') selectTopic(node.fullPath)
+    else if (e.key === 'ArrowRight' && hasChildren && !isExpanded) toggleExpand(node.fullPath)
+    else if (e.key === 'ArrowLeft' && hasChildren && isExpanded) toggleExpand(node.fullPath)
+    else if (e.key === 'ArrowDown') focusSibling(e.currentTarget, 1)
+    else if (e.key === 'ArrowUp') focusSibling(e.currentTarget, -1)
+    else return
+    e.preventDefault()
   }
 
   return (
     <div className="tree-node" style={{ paddingLeft: depth === 0 ? 0 : 12 }}>
       <div
         className={`tree-node-row ${isSelected ? 'selected' : ''}`}
-        onClick={handleRowClick}
+        onClick={() => selectTopic(node.fullPath)}
+        onKeyDown={handleKeyDown}
+        role="treeitem"
+        tabIndex={0}
+        aria-selected={isSelected}
+        aria-expanded={hasChildren ? isExpanded : undefined}
       >
         <span
           className={`tree-node-toggle ${!hasChildren ? 'leaf' : isExpanded ? 'expanded' : ''}`}
@@ -97,17 +91,17 @@ function TreeNodeComponent({ node, depth }: TreeNodeProps) {
           )}
         </span>
 
-        <span className="tree-node-name">{node.name}</span>
+        <span className={`tree-node-name${node.name ? '' : ' tree-node-name--empty'}`}>{node.name || '(empty)'}</span>
         {shortValue && <span className="tree-node-value">{shortValue}</span>}
 
         {/* Badges: two for nodes with children, one for leaves */}
         {hasChildren ? (
           <span className="tree-node-badges">
             <span className="tree-node-badge tree-node-badge-topics" title="Descendant topics">
-              {childTopicCount}
+              {node.topicCount}
             </span>
             <span className="tree-node-badge tree-node-badge-msgs" title="Total messages in subtree">
-              {subtreeMessageCount}
+              {node.messageCount}
             </span>
           </span>
         ) : (
@@ -117,43 +111,28 @@ function TreeNodeComponent({ node, depth }: TreeNodeProps) {
         )}
       </div>
 
-      {hasChildren && isExpanded && hasVisibleChildren && (
-        <div className="tree-children">
+      {visibleChildren.length > 0 && (
+        <div className="tree-children" role="group">
           {visibleChildren.map((child) => (
-            <TreeNodeComponent key={child.fullPath} node={child} depth={depth + 1} />
+            <TreeNodeComponent key={child.fullPath} node={child} depth={depth + 1} filter={filter} />
           ))}
         </div>
       )}
     </div>
   )
-}
-
-function matchesFilter(node: TopicNode, filter: string): boolean {
-  if (!filter) return true
-  if (node.fullPath.toLowerCase().includes(filter.toLowerCase())) return true
-  for (const child of node.children.values()) {
-    if (matchesFilter(child, filter)) return true
-  }
-  return false
-}
+})
 
 export default function TopicTree() {
-  const { topicTree, filterText, resetCounts } = useMqttStore()
+  const topicTree = useMqttStore((s) => s.topicTree)
+  const filter = useMqttStore((s) => s.filterText.toLowerCase())
+  const resetCounts = useMqttStore((s) => s.resetCounts)
 
-  // Filter and sort top level nodes
-  const rootNodes = Array.from(topicTree.values())
-    .filter(node => {
-      if (!filterText) return true
-      return matchesFilter(node, filterText)
-    })
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  const hasTopics = rootNodes.length > 0
+  const rootNodes = visibleNodes(topicTree, filter)
 
   return (
     <div className="topic-tree-wrapper">
       {/* Reset button in tree header */}
-      {hasTopics && (
+      {topicTree.size > 0 && (
         <div className="tree-stats-bar">
           <button
             className="tree-reset-btn"
@@ -169,15 +148,15 @@ export default function TopicTree() {
         </div>
       )}
 
-      {hasTopics ? (
-        <div className="topic-tree">
+      {rootNodes.length > 0 ? (
+        <div className="topic-tree" role="tree" aria-label="Topics">
           {rootNodes.map((node) => (
-            <TreeNodeComponent key={node.fullPath} node={node} depth={0} />
+            <TreeNodeComponent key={node.fullPath} node={node} depth={0} filter={filter} />
           ))}
         </div>
       ) : (
         <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: 'var(--font-size-xs)' }}>
-          No topics match the filter.
+          {topicTree.size > 0 ? 'No topics match the filter.' : 'No topics received yet.'}
         </div>
       )}
     </div>

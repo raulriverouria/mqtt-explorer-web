@@ -1,223 +1,79 @@
-import { useState, useMemo, useEffect, useRef } from 'react'
-import { useMqttStore } from '../store/mqttStore'
+import { useState, useMemo, useEffect } from 'react'
+import { findNode, useMqttStore } from '../store/mqttStore'
 import { mqttBrowserClient } from '../lib/mqttClient'
+import { copyText } from '../lib/clipboard'
+import { detectFormat, formatJson, formatXml, Token, ViewFormat } from '../lib/format'
 
-// ─── JSON syntax highlighter ────────────────────────────────────────────────
+/** Máximo de caracteres que se pintan; Copy siempre copia el payload completo */
+const MAX_DISPLAY_CHARS = 200_000
 
-function syntaxHighlightJson(json: string): string {
-  const escaped = json
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-
-  return escaped.replace(
-    /(\"(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*\"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
-    (match) => {
-      let cls = 'json-number'
-      if (/^"/.test(match)) {
-        if (/:$/.test(match)) {
-          cls = 'json-key'
-        } else {
-          cls = 'json-string'
-        }
-      } else if (/true|false/.test(match)) {
-        cls = 'json-bool'
-      } else if (/null/.test(match)) {
-        cls = 'json-null'
-      }
-      return `<span class="${cls}">${match}</span>`
-    }
+function Highlighted({ tokens }: { tokens: Token[] }) {
+  return (
+    <>
+      {tokens.map((token, i) =>
+        token.cls ? <span key={i} className={token.cls}>{token.text}</span> : token.text
+      )}
+    </>
   )
 }
 
-// ─── XML syntax highlighter ─────────────────────────────────────────────────
-
-function syntaxHighlightXml(xml: string): string {
-  return xml
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(
-      /(&lt;\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?&gt;|&gt;|\/&gt;)/g,
-      (_m, open, tag, rest) => {
-        // Highlight attribute names and values inside the rest
-        const highlightedRest = rest
-          .replace(/([\w:.-]+)(\s*=\s*)("([^"]*?)"|'([^']*?)')/g,
-            (_a: string, attrName: string, eq: string, val: string) =>
-              `<span class="xml-attr-name">${attrName}</span>${eq}<span class="xml-attr-value">${val}</span>`
-          )
-        return `<span class="xml-bracket">${open}</span><span class="xml-tag">${tag}</span>${highlightedRest}`
-      }
-    )
-    .replace(/(&gt;)([^&<]+)(&lt;)/g,
-      (_m, o, text, c) => `${o}<span class="xml-text">${text}</span>${c}`
-    )
-}
-
-// ─── XML formatter (pretty-print) ───────────────────────────────────────────
-
-function formatXml(xml: string): string {
-  let formatted = ''
-  let indent = 0
-  const pad = '  '
-
-  xml.replace(/>\s*</g, '><').split(/(<[^>]+>)/).forEach((node) => {
-    if (!node.trim()) return
-
-    if (/^<\//.test(node)) {
-      indent = Math.max(0, indent - 1)
-      formatted += pad.repeat(indent) + node + '\n'
-    } else if (/\/>$/.test(node)) {
-      formatted += pad.repeat(indent) + node + '\n'
-    } else if (/^<[^?!]/.test(node) && !/^<.*\/>/.test(node)) {
-      formatted += pad.repeat(indent) + node + '\n'
-      indent++
-    } else {
-      formatted += pad.repeat(indent) + node + '\n'
-    }
-  })
-
-  return formatted.trim()
-}
-
-// ─── Types ───────────────────────────────────────────────────────────────────
-
-type ViewFormat = 'json' | 'xml' | 'raw'
-
-// ─── Format auto-detection ───────────────────────────────────────────────────
-
-function detectFormat(payload: string): ViewFormat {
-  const trimmed = payload.trim()
-  if (!trimmed) return 'raw'
-
-  // ── Try JSON ──────────────────────────────────────────────────────────────
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      JSON.parse(trimmed)
-      return 'json'
-    } catch {
-      // not valid JSON
-    }
-  }
-
-  // ── Try XML ───────────────────────────────────────────────────────────────
-  // Must start with < (element or declaration) and contain at least one tag
-  if (trimmed.startsWith('<')) {
-    // Quick structural check: has a closing tag or self-closing tag
-    const hasTag = /<[a-zA-Z][\w:.-]*[\s\S]*?>/.test(trimmed)
-    const hasClose = /<\/[a-zA-Z][\w:.-]*>/.test(trimmed) || /\/\s*>/.test(trimmed)
-    if (hasTag && hasClose) {
-      return 'xml'
-    }
-  }
-
-  return 'raw'
-}
-
-// ─── Component ───────────────────────────────────────────────────────────────
-
 export default function MessageDetail() {
-  const { selectedTopic, topicTree } = useMqttStore()
-  const [copied, setCopied] = useState(false)
+  const selectedTopic = useMqttStore((s) => s.selectedTopic)
+  const msg = useMqttStore((s) =>
+    s.selectedTopic === null ? undefined : findNode(s.topicTree, s.selectedTopic)?.latestMessage
+  )
+  const readOnly = useMqttStore((s) => s.readOnly)
+  const connected = useMqttStore((s) => s.statusInfo.status === 'connected')
+
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [clearing, setClearing] = useState(false)
-  const [format, setFormat] = useState<ViewFormat>('json')
-  // Track the last payload we auto-detected so we only re-detect on actual changes
-  const lastAutoPayload = useRef<string | null>(null)
+  const [clearError, setClearError] = useState<string | null>(null)
+  // Formato elegido a mano; vale mientras no se cambie de topic
+  const [manual, setManual] = useState<{ topic: string; format: ViewFormat } | null>(null)
 
-  // Find the node in the tree to get the latest message details
-  const node = useMemo(() => {
-    if (!selectedTopic) return null
-    const parts = selectedTopic.split('/')
-    let current = topicTree
-    let foundNode = null
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      const n = current.get(part)
-      if (!n) break
-      if (i === parts.length - 1) {
-        foundNode = n
-      }
-      current = n.children
-    }
-    return foundNode
-  }, [selectedTopic, topicTree])
-
-  const msg = node?.latestMessage
-
-  // Auto-detect format whenever a new (different) payload arrives
   useEffect(() => {
-    if (!msg) return
-    if (msg.payload === lastAutoPayload.current) return  // same payload, keep user's choice
-    lastAutoPayload.current = msg.payload
-    setFormat(detectFormat(msg.payload))
-  }, [msg?.payload])
+    setCopyState('idle')
+    setClearError(null)
+  }, [selectedTopic])
 
-  const formattedPayload = useMemo(() => {
-    if (!msg) return { html: '', plain: '', canJson: false, canXml: false }
-    const trimmed = msg.payload.trim()
+  const format: ViewFormat = manual && manual.topic === selectedTopic
+    ? manual.format
+    : msg && !msg.isBinary ? detectFormat(msg.payload) : 'raw'
 
-    const canJson = trimmed.startsWith('{') || trimmed.startsWith('[')
-    const canXml  = trimmed.startsWith('<')
-
-    if (format === 'json' && canJson) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        const pretty = JSON.stringify(parsed, null, 2)
-        return { html: syntaxHighlightJson(pretty), plain: pretty, canJson, canXml }
-      } catch {
-        // fall through to raw
-      }
-    }
-
-    if (format === 'xml' && canXml) {
-      try {
-        const pretty = formatXml(trimmed)
-        return { html: syntaxHighlightXml(pretty), plain: pretty, canJson, canXml }
-      } catch {
-        // fall through to raw
-      }
-    }
-
-    // RAW (or fallback)
-    const escaped = msg.payload
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-    return { html: escaped, plain: msg.payload, canJson, canXml }
+  const tokens = useMemo(() => {
+    if (!msg || msg.isBinary) return null
+    if (format === 'json') return formatJson(msg.payload)
+    if (format === 'xml') return formatXml(msg.payload)
+    return null
   }, [msg, format])
 
-  const copyToClipboard = () => {
+  if (selectedTopic === null) return null
+
+  const copyToClipboard = async () => {
     if (!msg) return
-    navigator.clipboard.writeText(formattedPayload.plain).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
+    try {
+      await copyText(msg.payload)
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+    setTimeout(() => setCopyState('idle'), 2000)
   }
 
   const clearRetained = async () => {
-    if (!selectedTopic) return
+    if (!window.confirm(`Delete the retained message of "${selectedTopic}" on the broker?\nThis cannot be undone.`)) return
     setClearing(true)
-    try {
-      await mqttBrowserClient.publish({
-        topic: selectedTopic,
-        payload: '',
-        qos: 0,
-        retain: true
-      })
-    } catch (err) {
-      console.error('Failed to clear retained message:', err)
-    } finally {
-      setClearing(false)
-    }
+    setClearError(null)
+    const result = await mqttBrowserClient.publish({ topic: selectedTopic, payload: '', qos: 1, retain: true })
+    if (!result.success) setClearError(result.error ?? 'Could not clear the retained message')
+    setClearing(false)
   }
-
-  if (!selectedTopic) return null
 
   return (
     <div className="message-detail-container flex-col">
       {/* Panel Header */}
       <div className="panel-header">
-        <span className="panel-title">{selectedTopic}</span>
+        <span className="panel-title">{selectedTopic || '(empty)'}</span>
         {msg && (
           <div className="panel-meta">
             <span className="badge badge-qos">QoS {msg.qos}</span>
@@ -239,6 +95,12 @@ export default function MessageDetail() {
                 <span className="meta-label">Time:</span>
                 <span>{new Date(msg.timestamp).toLocaleString()}</span>
               </div>
+              <div className="meta-item">
+                <span className="meta-label">Size:</span>
+                <span>{msg.size} B</span>
+              </div>
+              {msg.isBinary && <span className="badge badge-retain">Binary (hex)</span>}
+              {msg.truncated && <span className="badge badge-retain">Truncated</span>}
 
               {/* Format selector */}
               <div className="format-selector" role="group" aria-label="View format">
@@ -246,7 +108,8 @@ export default function MessageDetail() {
                   <button
                     key={f}
                     className={`format-btn${format === f ? ' format-btn--active' : ''}`}
-                    onClick={() => setFormat(f)}
+                    onClick={() => setManual({ topic: selectedTopic, format: f })}
+                    disabled={msg.isBinary && f !== 'raw'}
                     aria-pressed={format === f}
                   >
                     {f.toUpperCase()}
@@ -254,29 +117,27 @@ export default function MessageDetail() {
                 ))}
               </div>
 
-              {msg.retain && (
+              {msg.retain && !readOnly && (
                 <button
                   className="btn btn-outline btn-sm btn-danger"
                   style={{ marginLeft: 8 }}
                   onClick={clearRetained}
-                  disabled={clearing}
+                  disabled={clearing || !connected}
                 >
                   {clearing ? 'Clearing...' : 'Clear Retained'}
                 </button>
               )}
             </div>
 
-            <div className="payload-box-wrapper" style={{ position: 'relative' }}>
-              <pre
-                className="payload-box"
-                dangerouslySetInnerHTML={{ __html: formattedPayload.html }}
-              />
+            {clearError && <div className="banner banner-error" role="alert">{clearError}</div>}
 
-              <button
-                className="btn btn-outline btn-sm payload-copy-btn"
-                onClick={copyToClipboard}
-              >
-                {copied ? 'Copied!' : 'Copy'}
+            <div className="payload-box-wrapper">
+              <pre className="payload-box">
+                {tokens ? <Highlighted tokens={tokens} /> : msg.payload.slice(0, MAX_DISPLAY_CHARS)}
+              </pre>
+
+              <button className="btn btn-outline btn-sm payload-copy-btn" onClick={copyToClipboard}>
+                {copyState === 'copied' ? 'Copied!' : copyState === 'failed' ? 'Copy failed' : 'Copy'}
               </button>
             </div>
           </>

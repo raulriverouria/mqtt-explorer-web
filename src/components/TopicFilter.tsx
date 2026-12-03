@@ -2,7 +2,8 @@ import { useMqttStore } from '../store/mqttStore'
 import { useRef, useEffect } from 'react'
 
 export default function TopicFilter() {
-  const { filterText, setFilter } = useMqttStore()
+  const filterText = useMqttStore((s) => s.filterText)
+  const setFilter = useMqttStore((s) => s.setFilter)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -28,6 +29,7 @@ export default function TopicFilter() {
         ref={inputRef}
         type="text"
         className="topic-filter-input"
+        aria-label="Filter topics"
         placeholder="Filter topics... (⌘K)"
         value={filterText}
         onChange={(e) => setFilter(e.target.value)}

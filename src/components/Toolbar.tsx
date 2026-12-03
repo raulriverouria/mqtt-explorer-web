@@ -1,19 +1,19 @@
 import { useMqttStore } from '../store/mqttStore'
 import { useThemeStore, ThemeMode } from '../store/themeStore'
 import { mqttBrowserClient } from '../lib/mqttClient'
+import { APP_VERSION } from '../version'
 
 interface ToolbarProps {
   onConnect: () => void
-  isConnected: boolean
 }
 
-export default function Toolbar({ onConnect, isConnected }: ToolbarProps) {
-  const { statusInfo } = useMqttStore()
-  const { themeMode, setThemeMode } = useThemeStore()
+export default function Toolbar({ onConnect }: ToolbarProps) {
+  const status = useMqttStore((s) => s.statusInfo.status)
+  const themeMode = useThemeStore((s) => s.themeMode)
+  const setThemeMode = useThemeStore((s) => s.setThemeMode)
 
-  const disconnect = async () => {
-    await mqttBrowserClient.disconnect()
-  }
+  // También mientras reconecta: es la forma de detener los reintentos
+  const isActive = status === 'connected' || status === 'connecting' || status === 'reconnecting'
 
   return (
     <header className="toolbar">
@@ -24,6 +24,7 @@ export default function Toolbar({ onConnect, isConnected }: ToolbarProps) {
           <path d="M2 12l10 5 10-5" />
         </svg>
         <span className="toolbar-title">MQTT Explorer</span>
+        <span className="toolbar-version">{APP_VERSION}</span>
       </div>
 
       <div className="toolbar-spacer" />
@@ -44,6 +45,7 @@ export default function Toolbar({ onConnect, isConnected }: ToolbarProps) {
           </svg>
           <select
             className="form-select theme-select-dropdown"
+            aria-label="Theme"
             value={themeMode}
             onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
           >
@@ -53,8 +55,8 @@ export default function Toolbar({ onConnect, isConnected }: ToolbarProps) {
           </select>
         </div>
 
-        {isConnected ? (
-          <button className="btn btn-outline" onClick={disconnect}>
+        {isActive ? (
+          <button className="btn btn-outline" onClick={() => mqttBrowserClient.disconnect()}>
             <svg style={{ width: 14, height: 14 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
               <line x1="9" y1="9" x2="15" y2="15" />

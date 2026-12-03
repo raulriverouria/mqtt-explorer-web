@@ -1,278 +1,142 @@
 import React, { useState, useEffect } from 'react'
-import { useProfileStore } from '../store/profileStore'
+import { newProfile, useProfileStore } from '../store/profileStore'
 import { useMqttStore } from '../store/mqttStore'
 import { mqttBrowserClient } from '../lib/mqttClient'
-import type { ConnectionProfile } from '../types'
+import {
+  normalizePath,
+  validateHost,
+  validateKeepalive,
+  validatePort,
+  validateTopicFilter,
+} from '../lib/validation'
+import type { ConnectionProfile, Protocol } from '../types'
 
 interface ConnectionDialogProps {
   onClose: () => void
 }
 
-const emptyProfile = (): ConnectionProfile => ({
-  id: '',
-  name: 'New Connection',
-  host: 'broker.hivemq.com',
-  port: 8884,
-  protocol: 'wss',
-  clientId: '',
-  username: '',
-  password: '',
-  useTls: true,
-  rejectUnauthorized: true,
-  mqttVersion: 4,
-  keepalive: 60,
-  subscriptions: ['#']
-})
+const DEFAULT_PORTS: Record<Protocol, number> = { ws: 8080, wss: 8443 }
+
+const copyProfile = (p: ConnectionProfile): ConnectionProfile => ({ ...p, subscriptions: [...p.subscriptions] })
+
+/** Perfil que se muestra al abrir el diálogo */
+function initialProfile(): ConnectionProfile {
+  const { profiles, activeProfileId } = useProfileStore.getState()
+  const profile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0]
+  return profile ? copyProfile(profile) : newProfile()
+}
+
+function validate(p: ConnectionProfile): string | null {
+  return (
+    validateHost(p.host) ??
+    validatePort(p.port) ??
+    validateKeepalive(p.keepalive) ??
+    p.subscriptions.map(validateTopicFilter).find((e) => e !== null) ??
+    null
+  )
+}
 
 export default function ConnectionDialog({ onClose }: ConnectionDialogProps) {
-  const { profiles, saveProfile, deleteProfile, activeProfileId, setActive } = useProfileStore()
-  const { setStatus, clearAll } = useMqttStore()
+  const profiles = useProfileStore((s) => s.profiles)
+  const saveProfile = useProfileStore((s) => s.saveProfile)
+  const deleteProfile = useProfileStore((s) => s.deleteProfile)
+  const setActive = useProfileStore((s) => s.setActive)
+  const status = useMqttStore((s) => s.statusInfo.status)
 
-  const [selectedProfile, setSelectedProfile] = useState<ConnectionProfile>(emptyProfile())
-  const [error, setError] = useState<string | null>(null)
-  const [connecting, setConnecting] = useState(false)
+  // El formulario solo se inicializa al montar: no debe reaccionar a los cambios del store
+  const [form, setForm] = useState<ConnectionProfile>(initialProfile)
+  const [error, setError] = useState<string | null>(() => {
+    const info = useMqttStore.getState().statusInfo
+    return info.status === 'error' ? info.error ?? 'Connection error' : null
+  })
 
-  // Load active or first profile on mount
+  const connecting = status === 'connecting'
+  const insecurePage = window.location.protocol === 'https:' && form.protocol === 'ws'
+
+  const update = (changes: Partial<ConnectionProfile>) => setForm((prev) => ({ ...prev, ...changes }))
+
+  const close = () => {
+    if (connecting) mqttBrowserClient.disconnect()
+    onClose()
+  }
+
   useEffect(() => {
-    if (activeProfileId) {
-      const active = profiles.find(p => p.id === activeProfileId)
-      if (active) {
-        setSelectedProfile({ ...active })
-        return
-      }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
     }
-    if (profiles.length > 0) {
-      setSelectedProfile({ ...profiles[0] })
-      setActive(profiles[0].id)
-    } else {
-      const newP = emptyProfile()
-      newP.id = `profile-${Date.now()}`
-      setSelectedProfile(newP)
-    }
-  }, [activeProfileId, profiles, setActive])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
 
-  const handleProtocolChange = (proto: 'ws' | 'wss') => {
-    const isTls = proto === 'wss'
-    let port = selectedProfile.port
-    if (proto === 'ws') port = 8080
-    else if (proto === 'wss') port = 8443
-
-    setSelectedProfile(prev => ({
-      ...prev,
-      protocol: proto,
-      useTls: isTls,
-      port
-    }))
+  const handleProtocolChange = (protocol: Protocol) => {
+    // Solo se cambia el puerto si era el habitual del otro protocolo
+    const other: Protocol = protocol === 'ws' ? 'wss' : 'ws'
+    update({ protocol, port: form.port === DEFAULT_PORTS[other] ? DEFAULT_PORTS[protocol] : form.port })
   }
 
-  const handleAddSubscription = () => {
-    setSelectedProfile(prev => ({
-      ...prev,
-      subscriptions: [...prev.subscriptions, '#']
-    }))
-  }
-
-  const handleSubChange = (idx: number, val: string) => {
-    setSelectedProfile(prev => {
-      const subs = [...prev.subscriptions]
-      subs[idx] = val
-      return { ...prev, subscriptions: subs }
-    })
+  const handleSubChange = (idx: number, value: string) => {
+    update({ subscriptions: form.subscriptions.map((s, i) => (i === idx ? value : s)) })
   }
 
   const handleRemoveSub = (idx: number) => {
-    setSelectedProfile(prev => {
-      const subs = prev.subscriptions.filter((_, i) => i !== idx)
-      return { ...prev, subscriptions: subs.length ? subs : ['#'] }
-    })
+    const subs = form.subscriptions.filter((_, i) => i !== idx)
+    update({ subscriptions: subs.length ? subs : ['#'] })
   }
 
-  /** Devuelve el badge de formato según la extensión del fichero */
-  function certFormatBadge(filePath: string | undefined): string | null {
-    if (!filePath) return null
-    const ext = filePath.split('.').pop()?.toLowerCase()
-    if (ext === 'pem') return 'PEM'
-    if (ext === 'crt' || ext === 'cer') return 'CRT'
-    if (ext === 'key') return 'KEY'
-    return ext?.toUpperCase() ?? '?'
+  /** Valida, normaliza y guarda el perfil. Devuelve null si hay errores. */
+  const commit = (): ConnectionProfile | null => {
+    const profile = { ...form, host: form.host.trim(), path: normalizePath(form.path) }
+    const problem = validate(profile)
+    setError(problem)
+    if (problem) return null
+    setForm(profile)
+    saveProfile(profile)
+    setActive(profile.id)
+    return profile
   }
 
-  /** Devuelve solo el nombre del fichero (sin ruta) */
-  function basename(filePath: string | undefined): string {
-    if (!filePath) return ''
-    return filePath.split(/[\\/]/).pop() ?? filePath
-  }
-
-  /**
-   * Lee un fichero seleccionado por el usuario y devuelve su contenido como string.
-   * Detecta si el fichero está en formato PEM (texto) o DER (binario) y,
-   * en este último caso, lo convierte a PEM usando la API Web Crypto.
-   */
-  function readFileAsText(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const result = reader.result
-        if (typeof result === 'string') {
-          // El fichero es texto — probablemente ya está en formato PEM
-          resolve(result.trim())
-        } else if (result instanceof ArrayBuffer) {
-          // El fichero es binario (DER) — intentar convertir a PEM
-          const bytes = new Uint8Array(result)
-          const pem = derToPem(bytes)
-          resolve(pem)
-        } else {
-          reject(new Error('No se pudo leer el fichero'))
-        }
-      }
-      reader.onerror = () => reject(reader.error ?? new Error('Error leyendo fichero'))
-      // Intentar leer como texto primero; si falla, leer como ArrayBuffer
-      reader.readAsText(file)
-    })
-  }
-
-  /** Convierte un buffer DER (binario) a formato PEM */
-  function derToPem(bytes: Uint8Array): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-    let base64 = ''
-    for (let i = 0; i < bytes.length; i += 3) {
-      const b1 = bytes[i]
-      const b2 = i + 1 < bytes.length ? bytes[i + 1] : 0
-      const b3 = i + 2 < bytes.length ? bytes[i + 2] : 0
-      base64 += chars[b1 >> 2]
-      base64 += chars[((b1 & 0x03) << 4) | (b2 >> 4)]
-      base64 += i + 1 < bytes.length ? chars[((b2 & 0x0f) << 2) | (b3 >> 6)] : '='
-      base64 += i + 2 < bytes.length ? chars[b3 & 0x3f] : '='
-    }
-    // Dividir en líneas de 64 caracteres
-    const lines = base64.match(/.{1,64}/g) ?? []
-    return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----`
-  }
-
-  /**
-   * Valida que el contenido PEM tenga el tipo correcto de bloque.
-   * - CA y CRT: deben contener "CERTIFICATE"
-   * - KEY: debe contener "PRIVATE KEY"
-   */
-  function validatePemContent(content: string, expectedType: 'certificate' | 'key'): { valid: boolean; error?: string } {
-    if (expectedType === 'certificate') {
-      if (!/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.test(content)) {
-        return { valid: false, error: 'El fichero no contiene un certificado PEM válido (falta bloque CERTIFICATE)' }
-      }
-    } else {
-      if (!/-----BEGIN ([A-Z ]*PRIVATE KEY[A-Z ]*)-----[\s\S]*?-----END \1-----/.test(content)) {
-        return { valid: false, error: 'El fichero no contiene una clave privada PEM válida (falta bloque PRIVATE KEY)' }
-      }
-    }
-    return { valid: true }
-  }
-
-  /** Abre el diálogo nativo del navegador para seleccionar un fichero de certificado */
-  const handleSelectCertFile = (field: 'tlsCa' | 'tlsCert' | 'tlsKey', nameField: 'tlsCaName' | 'tlsCertName' | 'tlsKeyName', title: string) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.title = title
-    input.accept = '.pem,.crt,.cer,.key,text/plain,application/x-pem-file'
-
-    input.onchange = async () => {
-      const file = input.files?.[0]
-      if (!file) return
-
-      try {
-        const content = await readFileAsText(file)
-        const expectedType: 'certificate' | 'key' = field === 'tlsKey' ? 'key' : 'certificate'
-        const validation = validatePemContent(content, expectedType)
-        if (!validation.valid) {
-          setError(validation.error ?? 'Fichero de certificado inválido')
-          return
-        }
-
-        setError(null)
-        setSelectedProfile(prev => ({
-          ...prev,
-          [field]: content,
-          [nameField]: file.name
-        }))
-      } catch (err: unknown) {
-        setError(`Error al leer el fichero: ${String(err)}`)
-      }
-    }
-
-    input.click()
-  }
-
-  const handleSave = () => {
-    saveProfile(selectedProfile)
-    setActive(selectedProfile.id)
+  const select = (profile: ConnectionProfile) => {
+    setForm(copyProfile(profile))
+    setActive(profile.id)
+    setError(null)
   }
 
   const handleCreateNew = () => {
-    const newP = emptyProfile()
-    newP.id = `profile-${Date.now()}`
-    setSelectedProfile(newP)
+    setForm(newProfile())
     setActive(null)
+    setError(null)
   }
 
-  const handleDelete = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
-    deleteProfile(id)
-    if (activeProfileId === id) {
-      setActive(null)
+  const handleDelete = (profile: ConnectionProfile) => {
+    if (!window.confirm(`Delete the connection "${profile.name}"?`)) return
+    deleteProfile(profile.id)
+    if (profile.id === form.id) {
+      const next = useProfileStore.getState().profiles[0]
+      if (next) select(next)
+      else handleCreateNew()
     }
   }
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault()
-    setConnecting(true)
-    setError(null)
+    const profile = commit()
+    if (!profile) return
 
-    // Save the profile before connecting
-    saveProfile(selectedProfile)
-    setActive(selectedProfile.id)
+    const store = useMqttStore.getState()
+    store.clearAll()
+    store.setReadOnly(profile.readOnly)
 
-    // Clear state in preparation for new messages
-    clearAll()
-    setStatus({ status: 'connecting' })
-
-    try {
-      const connOpts = {
-        host: selectedProfile.host,
-        port: Number(selectedProfile.port),
-        protocol: selectedProfile.protocol,
-        clientId: selectedProfile.clientId,
-        username: selectedProfile.username || undefined,
-        password: selectedProfile.password || undefined,
-        useTls: selectedProfile.useTls,
-        rejectUnauthorized: selectedProfile.rejectUnauthorized,
-        tlsCa: selectedProfile.tlsCa || undefined,
-        tlsCert: selectedProfile.tlsCert || undefined,
-        tlsKey: selectedProfile.tlsKey || undefined,
-        mqttVersion: Number(selectedProfile.mqttVersion) as 3 | 5,
-        keepalive: Number(selectedProfile.keepalive) || 60,
-        subscriptions: selectedProfile.subscriptions
-      }
-
-      const res = await mqttBrowserClient.connect(connOpts)
-      if (res.success) {
-        onClose()
-      } else {
-        setError(res.error ?? 'Failed to connect')
-        setStatus({ status: 'error', error: res.error })
-      }
-    } catch (err: unknown) {
-      setError(String(err))
-      setStatus({ status: 'error', error: String(err) })
-    } finally {
-      setConnecting(false)
-    }
+    const result = await mqttBrowserClient.connect(profile)
+    if (result.success) onClose()
+    else if (!result.cancelled) setError(result.error ?? 'Failed to connect')
   }
 
   return (
     <div className="dialog-overlay">
-      <div className="dialog">
+      <div className="dialog" role="dialog" aria-modal="true" aria-label="Connect to Broker">
         <div className="dialog-header">
           <span className="dialog-title">Connect to Broker</span>
-          <button className="btn btn-ghost btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-ghost btn-icon" onClick={close} aria-label="Close">
             <svg style={{ width: 16, height: 16 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -284,28 +148,27 @@ export default function ConnectionDialog({ onClose }: ConnectionDialogProps) {
           {/* Profiles list */}
           <div className="dialog-profiles">
             <div className="dialog-profiles-title">Saved Connections</div>
-            {profiles.map(p => (
-              <div
-                key={p.id}
-                className={`profile-item ${selectedProfile.id === p.id ? 'active' : ''}`}
-                onClick={() => {
-                  setSelectedProfile({ ...p })
-                  setActive(p.id)
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="profile-name">{p.name}</div>
-                  <div className="profile-host">{p.host}</div>
-                </div>
-                <span className="profile-delete" onClick={(e) => handleDelete(p.id, e)}>
+            {profiles.map((p) => (
+              <div key={p.id} className={`profile-item ${form.id === p.id ? 'active' : ''}`}>
+                <button type="button" className="profile-select" onClick={() => select(p)}>
+                  <span className="profile-name">{p.name}</span>
+                  <span className="profile-host">{p.host}</span>
+                </button>
+                <button
+                  type="button"
+                  className="profile-delete"
+                  onClick={() => handleDelete(p)}
+                  aria-label={`Delete ${p.name}`}
+                >
                   <svg style={{ width: 12, height: 12 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <polyline points="3 6 5 6 21 6" />
                     <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
                   </svg>
-                </span>
+                </button>
               </div>
             ))}
             <button
+              type="button"
               className="btn btn-outline btn-sm"
               style={{ width: '100%', marginTop: 8 }}
               onClick={handleCreateNew}
@@ -315,268 +178,167 @@ export default function ConnectionDialog({ onClose }: ConnectionDialogProps) {
           </div>
 
           {/* Form */}
-          <form className="dialog-form" onSubmit={handleConnect}>
-            <div className="form-row">
-              <div className="form-field">
-                <span className="form-label">Profile Name</span>
-                <input
-                  type="text"
-                  className="form-input"
-                  value={selectedProfile.name}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, name: e.target.value })}
-                  placeholder="e.g. Local Mosquitto"
-                  required
-                />
-              </div>
-            </div>
+          <form id="connect-form" className="dialog-form" onSubmit={handleConnect}>
+            <label className="form-field">
+              <span className="form-label">Profile Name</span>
+              <input
+                type="text"
+                className="form-input"
+                value={form.name}
+                onChange={(e) => update({ name: e.target.value })}
+                placeholder="e.g. Local Mosquitto"
+                required
+              />
+            </label>
 
             <div className="form-row form-row-3">
-              <div className="form-field">
+              <label className="form-field">
                 <span className="form-label">Host</span>
                 <input
                   type="text"
                   className="form-input mono"
-                  value={selectedProfile.host}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, host: e.target.value })}
+                  value={form.host}
+                  onChange={(e) => update({ host: e.target.value })}
                   placeholder="broker.hivemq.com"
                   required
                 />
-              </div>
-              <div className="form-field">
+              </label>
+              <label className="form-field">
                 <span className="form-label">Protocol</span>
                 <select
                   className="form-select"
-                  value={selectedProfile.protocol}
-                  onChange={e => handleProtocolChange(e.target.value as 'ws' | 'wss')}
+                  value={form.protocol}
+                  onChange={(e) => handleProtocolChange(e.target.value as Protocol)}
                 >
                   <option value="ws">ws://</option>
                   <option value="wss">wss://</option>
                 </select>
-              </div>
-              <div className="form-field">
+              </label>
+              <label className="form-field">
                 <span className="form-label">Port</span>
                 <input
                   type="number"
                   className="form-input mono"
-                  value={selectedProfile.port}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, port: Number(e.target.value) })}
+                  value={form.port || ''}
+                  onChange={(e) => update({ port: Number(e.target.value) })}
+                  min={1}
+                  max={65535}
                   required
                 />
-              </div>
+              </label>
             </div>
 
+            <label className="form-field">
+              <span className="form-label">WebSocket Path</span>
+              <input
+                type="text"
+                className="form-input mono"
+                value={form.path}
+                onChange={(e) => update({ path: e.target.value })}
+                placeholder="/mqtt"
+              />
+            </label>
+
             <div className="form-row form-row-2">
-              <div className="form-field">
+              <label className="form-field">
                 <span className="form-label">Username</span>
                 <input
                   type="text"
                   className="form-input"
-                  value={selectedProfile.username}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, username: e.target.value })}
+                  autoComplete="off"
+                  value={form.username}
+                  onChange={(e) => update({ username: e.target.value })}
                   placeholder="Optional"
                 />
-              </div>
-              <div className="form-field">
+              </label>
+              <label className="form-field">
                 <span className="form-label">Password</span>
                 <input
                   type="password"
                   className="form-input"
-                  value={selectedProfile.password}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, password: e.target.value })}
+                  autoComplete="off"
+                  value={form.password}
+                  onChange={(e) => update({ password: e.target.value })}
                   placeholder="Optional"
                 />
-              </div>
+              </label>
             </div>
 
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.rememberPassword}
+                onChange={(e) => update({ rememberPassword: e.target.checked })}
+              />
+              <span>Remember password (stored unencrypted in this browser)</span>
+            </label>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={form.readOnly}
+                onChange={(e) => update({ readOnly: e.target.checked })}
+              />
+              <span>Read-only (disable publishing and clearing retained messages)</span>
+            </label>
+
             <div className="form-row form-row-2">
-              <div className="form-field">
+              <label className="form-field">
                 <span className="form-label">Client ID</span>
                 <input
                   type="text"
                   className="form-input mono"
-                  value={selectedProfile.clientId}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, clientId: e.target.value })}
+                  value={form.clientId}
+                  onChange={(e) => update({ clientId: e.target.value })}
                   placeholder="auto-generated"
                 />
-              </div>
-              <div className="form-field">
+              </label>
+              <label className="form-field">
                 <span className="form-label">MQTT Version</span>
                 <select
                   className="form-select"
-                  value={selectedProfile.mqttVersion}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, mqttVersion: Number(e.target.value) as 3 | 4 | 5 })}
+                  value={form.mqttVersion}
+                  onChange={(e) => update({ mqttVersion: e.target.value === '5' ? 5 : 4 })}
                 >
                   <option value={4}>v3.1.1</option>
                   <option value={5}>v5.0</option>
                 </select>
-              </div>
+              </label>
             </div>
 
-            <div className="form-row form-row-2">
-              <div className="form-field">
-                <span className="form-label">Keep Alive (s)</span>
-                <input
-                  type="number"
-                  className="form-input mono"
-                  value={selectedProfile.keepalive}
-                  onChange={e => setSelectedProfile({ ...selectedProfile, keepalive: Number(e.target.value) })}
-                />
+            <label className="form-field">
+              <span className="form-label">Keep Alive (s)</span>
+              <input
+                type="number"
+                className="form-input mono"
+                value={form.keepalive}
+                onChange={(e) => update({ keepalive: Number(e.target.value) })}
+                min={0}
+                max={65535}
+              />
+            </label>
+
+            {insecurePage && (
+              <div className="banner banner-warning">
+                <span>Esta página se sirve por HTTPS y el navegador bloqueará conexiones ws://. Usa wss://.</span>
               </div>
-              <div className="form-field" style={{ justifyContent: 'center' }}>
-                <span className="form-label" style={{ marginBottom: 4 }}>TLS: Reject Unauthorized</span>
-                <div className="toggle-row">
-                  <label className="toggle">
-                    <input
-                      type="checkbox"
-                      checked={selectedProfile.rejectUnauthorized}
-                      disabled={!selectedProfile.useTls}
-                      onChange={e => setSelectedProfile({ ...selectedProfile, rejectUnauthorized: e.target.checked })}
-                    />
-                    <span className="toggle-track" />
-                    <span className="toggle-thumb" />
-                  </label>
-                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                    {selectedProfile.useTls ? 'Enable CA validation' : 'Not TLS'}
-                  </span>
-                </div>
+            )}
+            {form.protocol === 'ws' && form.password && (
+              <div className="banner banner-warning">
+                <span>Con ws:// el usuario y la contraseña viajan sin cifrar.</span>
               </div>
-            </div>
-
-            {/* ── Sección TLS / Certificados ── solo visible cuando useTls está activo */}
-            {selectedProfile.useTls && (
-              <>
-                <div className="tls-section-header">
-                  <svg style={{ width: 13, height: 13 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                  </svg>
-                  <span>TLS / Client Certificates</span>
-                </div>
-
-                {/* CA Certificate */}
-                <div className="form-field">
-                  <span className="form-label">CA Certificate</span>
-                  <div className="cert-picker">
-                    <div className="cert-picker-info">
-                      {selectedProfile.tlsCaName ? (
-                        <>
-                          <span className="cert-badge">{certFormatBadge(selectedProfile.tlsCaName)}</span>
-                          <span className="cert-filename mono">{basename(selectedProfile.tlsCaName)}</span>
-                        </>
-                      ) : (
-                        <span className="cert-placeholder">No file selected (.pem / .crt)</span>
-                      )}
-                    </div>
-                    <div className="cert-picker-actions">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => handleSelectCertFile('tlsCa', 'tlsCaName', 'Select CA Certificate')}
-                      >
-                        Browse…
-                      </button>
-                      {selectedProfile.tlsCaName && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          onClick={() => setSelectedProfile(p => ({ ...p, tlsCa: undefined, tlsCaName: undefined }))}
-                          title="Clear"
-                        >
-                          <svg style={{ width: 11, height: 11 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Client Certificate */}
-                <div className="form-field">
-                  <span className="form-label">Client Certificate</span>
-                  <div className="cert-picker">
-                    <div className="cert-picker-info">
-                      {selectedProfile.tlsCertName ? (
-                        <>
-                          <span className="cert-badge">{certFormatBadge(selectedProfile.tlsCertName)}</span>
-                          <span className="cert-filename mono">{basename(selectedProfile.tlsCertName)}</span>
-                        </>
-                      ) : (
-                        <span className="cert-placeholder">No file selected (.pem / .crt)</span>
-                      )}
-                    </div>
-                    <div className="cert-picker-actions">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => handleSelectCertFile('tlsCert', 'tlsCertName', 'Select Client Certificate')}
-                      >
-                        Browse…
-                      </button>
-                      {selectedProfile.tlsCertName && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          onClick={() => setSelectedProfile(p => ({ ...p, tlsCert: undefined, tlsCertName: undefined }))}
-                          title="Clear"
-                        >
-                          <svg style={{ width: 11, height: 11 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Client Key */}
-                <div className="form-field">
-                  <span className="form-label">Client Key</span>
-                  <div className="cert-picker">
-                    <div className="cert-picker-info">
-                      {selectedProfile.tlsKeyName ? (
-                        <>
-                          <span className="cert-badge">{certFormatBadge(selectedProfile.tlsKeyName)}</span>
-                          <span className="cert-filename mono">{basename(selectedProfile.tlsKeyName)}</span>
-                        </>
-                      ) : (
-                        <span className="cert-placeholder">No file selected (.key / .pem)</span>
-                      )}
-                    </div>
-                    <div className="cert-picker-actions">
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => handleSelectCertFile('tlsKey', 'tlsKeyName', 'Select Client Key')}
-                      >
-                        Browse…
-                      </button>
-                      {selectedProfile.tlsKeyName && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          onClick={() => setSelectedProfile(p => ({ ...p, tlsKey: undefined, tlsKeyName: undefined }))}
-                          title="Clear"
-                        >
-                          <svg style={{ width: 11, height: 11 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </>
             )}
 
             {/* Info banner about WebSocket */}
-            <div className="banner banner-info" style={{ marginTop: 8 }}>
+            <div className="banner banner-info">
               <svg style={{ width: 14, height: 14, flexShrink: 0 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="12" cy="12" r="10" />
                 <line x1="12" y1="16" x2="12" y2="12" />
                 <line x1="12" y1="8" x2="12.01" y2="8" />
               </svg>
-              <span>El navegador solo soporta conexiones WebSocket (ws:// o wss://). El broker debe tener un endpoint WebSocket habilitado. Los certificados de cliente se cargan en memoria y no se persistan.</span>
+              <span>
+                El navegador solo soporta conexiones WebSocket. En wss:// el certificado del broker lo valida el
+                navegador, y los certificados de cliente (mTLS) deben instalarse en el sistema o en el navegador.
+              </span>
             </div>
 
             <div className="divider" />
@@ -584,21 +346,23 @@ export default function ConnectionDialog({ onClose }: ConnectionDialogProps) {
             <div className="form-field">
               <span className="form-label">Subscriptions</span>
               <div className="subs-list">
-                {selectedProfile.subscriptions.map((sub, idx) => (
+                {form.subscriptions.map((sub, idx) => (
                   <div key={idx} className="subs-item">
                     <input
                       type="text"
                       className="form-input mono"
+                      aria-label={`Subscription ${idx + 1}`}
                       value={sub}
-                      onChange={e => handleSubChange(idx, e.target.value)}
+                      onChange={(e) => handleSubChange(idx, e.target.value)}
                       placeholder="#"
                       required
                     />
-                    {selectedProfile.subscriptions.length > 1 && (
+                    {form.subscriptions.length > 1 && (
                       <button
                         type="button"
                         className="btn btn-outline btn-icon"
                         onClick={() => handleRemoveSub(idx)}
+                        aria-label="Remove subscription"
                       >
                         <svg style={{ width: 12, height: 12 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <line x1="18" y1="6" x2="6" y2="18" />
@@ -611,37 +375,37 @@ export default function ConnectionDialog({ onClose }: ConnectionDialogProps) {
                 <button
                   type="button"
                   className="subs-add-btn"
-                  onClick={handleAddSubscription}
+                  onClick={() => update({ subscriptions: [...form.subscriptions, '#'] })}
                 >
                   + Add Topic Subscription
                 </button>
               </div>
             </div>
-
-            {error && (
-              <div className="banner banner-error">
-                <svg style={{ width: 14, height: 14 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="15" y1="9" x2="9" y2="15" />
-                  <line x1="9" y1="9" x2="15" y2="15" />
-                </svg>
-                <span>{error}</span>
-              </div>
-            )}
           </form>
         </div>
 
+        {error && (
+          <div className="banner banner-error dialog-error" role="alert">
+            <svg style={{ width: 14, height: 14, flexShrink: 0 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="15" y1="9" x2="9" y2="15" />
+              <line x1="9" y1="9" x2="15" y2="15" />
+            </svg>
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="dialog-footer">
           <div className="dialog-footer-left">
-            <button className="btn btn-outline" onClick={handleSave}>
+            <button type="button" className="btn btn-outline" onClick={commit} disabled={connecting}>
               Save
             </button>
           </div>
           <div className="dialog-footer-right">
-            <button className="btn btn-outline" onClick={onClose} disabled={connecting}>
+            <button type="button" className="btn btn-outline" onClick={close}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={handleConnect} disabled={connecting}>
+            <button type="submit" form="connect-form" className="btn btn-primary" disabled={connecting}>
               {connecting ? 'Connecting...' : 'Connect'}
             </button>
           </div>

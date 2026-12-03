@@ -1,45 +1,51 @@
+export type Protocol = 'ws' | 'wss'
+export type Qos = 0 | 1 | 2
+
 export interface ConnectionProfile {
   id: string
   name: string
   host: string
   port: number
-  protocol: 'ws' | 'wss'
+  protocol: Protocol
+  /** Ruta del endpoint WebSocket (p. ej. "/mqtt") */
+  path: string
   clientId: string
   username: string
   password: string
-  useTls: boolean
-  rejectUnauthorized: boolean
-  /** Contenido PEM del certificado CA (en memoria, no se persiste) */
-  tlsCa?: string
-  /** Nombre del fichero CA seleccionado */
-  tlsCaName?: string
-  /** Contenido PEM del certificado de cliente (en memoria, no se persiste) */
-  tlsCert?: string
-  /** Nombre del fichero CRT seleccionado */
-  tlsCertName?: string
-  /** Contenido PEM de la clave privada (en memoria, no se persiste) */
-  tlsKey?: string
-  /** Nombre del fichero KEY seleccionado */
-  tlsKeyName?: string
-  mqttVersion: 3 | 4 | 5
+  /** Si es false, la contraseña solo se mantiene en memoria */
+  rememberPassword: boolean
+  /** Impide publicar y borrar mensajes retenidos */
+  readOnly: boolean
+  mqttVersion: 4 | 5
   keepalive: number
   subscriptions: string[]
 }
 
 export interface MqttMessage {
+  /** Identificador secuencial local, usado como clave estable */
+  seq: number
   topic: string
+  /** Texto UTF-8, o volcado hexadecimal si el payload es binario */
   payload: string
-  qos: number
+  isBinary: boolean
+  /** El payload superaba el límite y se ha recortado */
+  truncated: boolean
+  /** Tamaño original en bytes */
+  size: number
+  qos: Qos
   retain: boolean
   timestamp: number
 }
 
 export interface TopicNode {
-  name: string          // just the segment, e.g. "temperature"
-  fullPath: string      // full topic path, e.g. "home/kitchen/temperature"
+  name: string          // solo el segmento, p. ej. "temperature"
+  fullPath: string      // topic completo, p. ej. "home/kitchen/temperature"
   children: Map<string, TopicNode>
   latestMessage?: MqttMessage
+  /** Mensajes recibidos por este nodo y sus descendientes */
   messageCount: number
+  /** Descendientes que han recibido algún mensaje */
+  topicCount: number
   isExpanded: boolean
 }
 

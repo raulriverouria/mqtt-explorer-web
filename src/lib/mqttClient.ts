@@ -1,200 +1,208 @@
 import mqtt, { type MqttClient as MqttJsClient, type IClientOptions } from 'mqtt'
-import type { MqttMessage } from '../types'
+import type { ConnectionProfile, MqttMessage, Qos, StatusInfo } from '../types'
+import { decodePayload } from './payload'
+import { buildBrokerUrl, validatePublishTopic } from './validation'
 
-export interface ConnectionOptions {
-  host: string
-  port: number
-  protocol: 'ws' | 'wss'
-  clientId: string
-  username?: string
-  password?: string
-  useTls: boolean
-  rejectUnauthorized: boolean
-  /** Contenido PEM del certificado CA */
-  tlsCa?: string
-  /** Contenido PEM del certificado de cliente */
-  tlsCert?: string
-  /** Contenido PEM de la clave privada del cliente */
-  tlsKey?: string
-  mqttVersion: 3 | 4 | 5
-  keepalive: number
-  subscriptions: string[]
-}
+export type ConnectionOptions = Omit<ConnectionProfile, 'id' | 'name' | 'rememberPassword'>
 
-export interface MqttStatus {
-  connected?: boolean
-  reconnecting?: boolean
+export interface Result {
+  success: boolean
   error?: string
-  url?: string
+  /** El intento fue anulado por el usuario o por otra conexión */
+  cancelled?: boolean
 }
 
 export type MessageCallback = (msg: MqttMessage) => void
-export type StatusCallback = (status: MqttStatus) => void
+export type StatusCallback = (status: StatusInfo) => void
+export type WarningCallback = (warning: string) => void
+
+const CONNECT_TIMEOUT_MS = 12000
+/** Códigos CONNACK con los que no tiene sentido reintentar (MQTT 3.1.1 y 5) */
+const FATAL_CONNACK_CODES = new Set([1, 2, 4, 5, 132, 133, 134, 135, 138, 140])
 
 /**
  * Wrapper sobre mqtt.js que funciona íntegramente en el navegador.
  *
  * En el navegador solo se pueden usar conexiones WebSocket (ws:// o wss://),
- * por lo que el protocolo MQTT nativo (tcp) no está disponible. El broker
- * debe exponer un endpoint WebSocket (por ejemplo Mosquitto con
- * `listener 9001` y `protocol websockets`).
+ * por lo que el broker debe exponer un endpoint WebSocket. El TLS de wss://
+ * (incluidos los certificados de cliente) lo gestiona el propio navegador.
+ *
+ * Ciclo de vida:
+ *  - Si falla el primer intento de conexión, se abandona (sin reintentos).
+ *  - Si se pierde una conexión ya establecida, mqtt.js reintenta y se emite
+ *    "reconnecting" hasta que vuelve, o hasta que el usuario desconecta.
  */
 class MqttBrowserClient {
   private client: MqttJsClient | null = null
+  private cancelPending: (() => void) | null = null
+  private readOnly = true
+  private brokerUrl = ''
+  private seq = 0
   private messageCallbacks = new Set<MessageCallback>()
   private statusCallbacks = new Set<StatusCallback>()
+  private warningCallbacks = new Set<WarningCallback>()
 
-  connect(opts: ConnectionOptions): Promise<{ success: boolean; error?: string }> {
-    // Cerrar conexión previa si existe
-    if (this.client) {
-      this.client.end(true)
-      this.client = null
-    }
+  connect(opts: ConnectionOptions): Promise<Result> {
+    this.teardown()
 
-    const protocol = opts.useTls ? 'wss' : 'ws'
-    const url = `${protocol}://${opts.host}:${opts.port}`
+    const url = buildBrokerUrl(opts)
+    this.brokerUrl = url
+    this.readOnly = opts.readOnly
 
     const clientOptions: IClientOptions = {
       clientId: opts.clientId || `mqtt-explorer-${Math.random().toString(16).slice(2, 10)}`,
       clean: true,
-      keepalive: opts.keepalive || 60,
+      keepalive: opts.keepalive,
       reconnectPeriod: 3000,
       connectTimeout: 10000,
-      protocolVersion: opts.mqttVersion === 5 ? 5 : opts.mqttVersion === 3 ? 3 : 4,
+      protocolVersion: opts.mqttVersion,
     }
-
     if (opts.username) clientOptions.username = opts.username
     if (opts.password) clientOptions.password = opts.password
 
-    // Certificados TLS para mTLS (mutual TLS).
-    // En el navegador, mqtt.js pasa estas opciones al WebSocket subyacente.
-    // Los certificados se proporcionan como contenido PEM (string) leídos
-    // desde el input type="file" del diálogo de conexión.
-    if (opts.useTls) {
-      clientOptions.rejectUnauthorized = opts.rejectUnauthorized
-
-      if (opts.tlsCa) {
-        clientOptions.ca = opts.tlsCa
-      }
-      if (opts.tlsCert) {
-        clientOptions.cert = opts.tlsCert
-      }
-      if (opts.tlsKey) {
-        clientOptions.key = opts.tlsKey
-      }
-    }
+    this.emitStatus({ status: 'connecting', brokerUrl: url })
 
     return new Promise((resolve) => {
+      let client: MqttJsClient
       try {
-        this.client = mqtt.connect(url, clientOptions)
-
-        const timeout = setTimeout(() => {
-          resolve({ success: false, error: 'Connection timeout' })
-        }, 12000)
-
-        this.client.on('connect', () => {
-          clearTimeout(timeout)
-          const subs = opts.subscriptions?.length ? opts.subscriptions : ['#']
-          subs.forEach((sub) => this.client?.subscribe(sub, { qos: 1 }))
-          this.emitStatus({ connected: true, url })
-          resolve({ success: true })
-        })
-
-        this.client.on('error', (err) => {
-          clearTimeout(timeout)
-          this.emitStatus({ connected: false, error: err.message })
-          resolve({ success: false, error: err.message })
-        })
-
-        this.client.on('close', () => {
-          this.emitStatus({ connected: false })
-        })
-
-        this.client.on('reconnect', () => {
-          this.emitStatus({ reconnecting: true })
-        })
-
-        this.client.on('message', (topic, payload, packet) => {
-          const payloadStr = payload.toString()
-          const msg: MqttMessage = {
-            topic,
-            payload: payloadStr,
-            qos: packet.qos,
-            retain: packet.retain,
-            timestamp: Date.now(),
-          }
-          this.messageCallbacks.forEach((cb) => cb(msg))
-        })
+        client = mqtt.connect(url, clientOptions)
       } catch (err: unknown) {
-        resolve({ success: false, error: String(err) })
+        const error = err instanceof Error ? err.message : String(err)
+        this.emitStatus({ status: 'error', brokerUrl: url, error })
+        resolve({ success: false, error })
+        return
       }
-    })
-  }
+      this.client = client
 
-  async disconnect(): Promise<{ success: boolean }> {
-    if (this.client) {
-      this.client.end(true)
-      this.client = null
-    }
-    return { success: true }
-  }
+      let settled = false
+      let everConnected = false
+      let lastError: string | undefined
 
-  async publish(args: {
-    topic: string
-    payload: string
-    qos: 0 | 1 | 2
-    retain: boolean
-  }): Promise<{ success: boolean; error?: string }> {
-    if (!this.client || !this.client.connected) {
-      return { success: false, error: 'Not connected' }
-    }
-    return new Promise((resolve) => {
-      this.client!.publish(args.topic, args.payload, { qos: args.qos, retain: args.retain }, (err) => {
-        if (err) resolve({ success: false, error: err.message })
-        else resolve({ success: true })
+      const finish = (result: Result) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timeout)
+        this.cancelPending = null
+        resolve(result)
+      }
+      // Los eventos de un cliente ya sustituido se ignoran
+      const isCurrent = () => this.client === client
+      const fail = (error: string) => {
+        if (!isCurrent()) return
+        this.client = null
+        client.end(true)
+        this.emitStatus({ status: 'error', brokerUrl: url, error })
+        finish({ success: false, error })
+      }
+
+      this.cancelPending = () => finish({ success: false, cancelled: true })
+      const timeout = setTimeout(() => fail(lastError ?? 'Connection timeout'), CONNECT_TIMEOUT_MS)
+
+      client.on('connect', () => {
+        if (!isCurrent()) return
+        const firstTime = !everConnected
+        everConnected = true
+        lastError = undefined
+        this.emitStatus({ status: 'connected', brokerUrl: url })
+        // Al reconectar, mqtt.js vuelve a suscribirse por sí mismo
+        if (firstTime) this.subscribeAll(client, opts.subscriptions)
+        finish({ success: true })
+      })
+
+      client.on('error', (err: Error & { code?: number | string }) => {
+        if (!isCurrent()) return
+        lastError = err.message || 'Connection error'
+        if (!everConnected || (typeof err.code === 'number' && FATAL_CONNACK_CODES.has(err.code))) {
+          fail(lastError)
+        }
+      })
+
+      client.on('close', () => {
+        if (!isCurrent()) return
+        if (!everConnected) {
+          fail(lastError ?? 'Could not connect to the broker (check host, port, protocol and path)')
+        } else {
+          this.emitStatus({ status: 'reconnecting', brokerUrl: url, error: lastError })
+        }
+      })
+
+      client.on('message', (topic, payload, packet) => {
+        if (!isCurrent()) return
+        const msg: MqttMessage = {
+          seq: ++this.seq,
+          topic,
+          ...decodePayload(payload),
+          qos: packet.qos,
+          retain: packet.retain,
+          timestamp: Date.now(),
+        }
+        this.messageCallbacks.forEach((cb) => cb(msg))
       })
     })
   }
 
-  async subscribe(args: { topic: string; qos: 0 | 1 | 2 }): Promise<{ success: boolean; error?: string }> {
-    if (!this.client || !this.client.connected) {
-      return { success: false, error: 'Not connected' }
-    }
+  /** Cierra la conexión (o anula el intento en curso) a petición del usuario */
+  disconnect(): void {
+    this.teardown()
+    this.emitStatus({ status: 'disconnected', brokerUrl: '' })
+  }
+
+  publish(args: { topic: string; payload: string; qos: Qos; retain: boolean }): Promise<Result> {
+    const client = this.client
+    const error = this.readOnly
+      ? 'This connection is read-only'
+      : !client?.connected
+        ? 'Not connected'
+        : validatePublishTopic(args.topic)
+    if (error || !client) return Promise.resolve({ success: false, error: error ?? 'Not connected' })
+
     return new Promise((resolve) => {
-      this.client!.subscribe(args.topic, { qos: args.qos }, (err) => {
+      client.publish(args.topic, args.payload, { qos: args.qos, retain: args.retain }, (err) => {
         if (err) resolve({ success: false, error: err.message })
         else resolve({ success: true })
       })
     })
-  }
-
-  async unsubscribe(args: { topic: string }): Promise<{ success: boolean; error?: string }> {
-    if (!this.client || !this.client.connected) {
-      return { success: false, error: 'Not connected' }
-    }
-    return new Promise((resolve) => {
-      this.client!.unsubscribe(args.topic, (err?: Error) => {
-        if (err) resolve({ success: false, error: err.message })
-        else resolve({ success: true })
-      })
-    })
-  }
-
-  async isConnected(): Promise<{ connected: boolean }> {
-    return { connected: this.client?.connected ?? false }
   }
 
   onMessage(cb: MessageCallback): () => void {
     this.messageCallbacks.add(cb)
-    return () => this.messageCallbacks.delete(cb)
+    return () => { this.messageCallbacks.delete(cb) }
   }
 
   onStatus(cb: StatusCallback): () => void {
     this.statusCallbacks.add(cb)
-    return () => this.statusCallbacks.delete(cb)
+    return () => { this.statusCallbacks.delete(cb) }
   }
 
-  private emitStatus(status: MqttStatus) {
+  onWarning(cb: WarningCallback): () => void {
+    this.warningCallbacks.add(cb)
+    return () => { this.warningCallbacks.delete(cb) }
+  }
+
+  get currentBrokerUrl(): string {
+    return this.brokerUrl
+  }
+
+  private subscribeAll(client: MqttJsClient, subscriptions: string[]) {
+    const filters = subscriptions.length ? subscriptions : ['#']
+    for (const filter of filters) {
+      // El callback recibe error también cuando el SUBACK deniega la suscripción
+      client.subscribe(filter, { qos: 1 }, (err) => {
+        if (err && this.client === client) {
+          this.warningCallbacks.forEach((cb) => cb(`Subscription to "${filter}" failed: ${err.message}`))
+        }
+      })
+    }
+  }
+
+  private teardown() {
+    const client = this.client
+    this.client = null
+    this.cancelPending?.()
+    client?.end(true)
+  }
+
+  private emitStatus(status: StatusInfo) {
     this.statusCallbacks.forEach((cb) => cb(status))
   }
 }

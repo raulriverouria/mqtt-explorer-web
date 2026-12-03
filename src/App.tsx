@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { useMqttStore } from './store/mqttStore'
 import { mqttBrowserClient } from './lib/mqttClient'
 import Toolbar from './components/Toolbar'
@@ -12,54 +12,49 @@ import ConnectionDialog from './components/ConnectionDialog'
 
 export default function App() {
   const [showConnect, setShowConnect] = useState(true)
-  const { setStatus, addMessage, clearAll, selectedTopic, statusInfo } = useMqttStore()
+  const hasSelection = useMqttStore((s) => s.selectedTopic !== null)
 
-  const sidebarRef = useRef<HTMLDivElement>(null)
   const [sidebarWidth, setSidebarWidth] = useState(320)
-  const isResizing = useRef(false)
+  const [resizing, setResizing] = useState(false)
 
   // Register MQTT event listeners once
   useEffect(() => {
-    const offMsg = mqttBrowserClient.onMessage((msg) => {
-      addMessage(msg)
-    })
-
-    const offStatus = mqttBrowserClient.onStatus((s) => {
-      if (s.connected) {
-        setStatus({ status: 'connected', brokerUrl: s.url ?? '' })
-        setShowConnect(false)
-      } else if (s.reconnecting) {
-        setStatus({ status: 'reconnecting' })
-      } else if (s.error) {
-        setStatus({ status: 'error', error: s.error })
-        clearAll()
+    const store = useMqttStore.getState
+    const offMsg = mqttBrowserClient.onMessage((msg) => store().enqueueMessage(msg))
+    const offWarning = mqttBrowserClient.onWarning((warning) => store().addWarning(warning))
+    const offStatus = mqttBrowserClient.onStatus((info) => {
+      store().setStatus(info)
+      if (info.status === 'disconnected') {
+        // Desconexión pedida por el usuario: se limpia todo
+        store().clearAll()
         setShowConnect(true)
-      } else {
-        setStatus({ status: 'disconnected' })
-        clearAll()
+      } else if (info.status === 'error') {
+        // Se conservan los datos recibidos hasta el momento
+        store().flush()
         setShowConnect(true)
       }
     })
+    const rate = setInterval(() => store().tickRate(), 1000)
 
     return () => {
       offMsg()
+      offWarning()
       offStatus()
+      clearInterval(rate)
     }
-  }, [addMessage, setStatus, clearAll])
+  }, [])
 
   // Sidebar resize
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault()
-    isResizing.current = true
+    setResizing(true)
     const startX = e.clientX
     const startW = sidebarWidth
     const onMove = (ev: MouseEvent) => {
-      if (!isResizing.current) return
-      const delta = ev.clientX - startX
-      setSidebarWidth(Math.min(600, Math.max(180, startW + delta)))
+      setSidebarWidth(Math.min(600, Math.max(220, startW + ev.clientX - startX)))
     }
     const onUp = () => {
-      isResizing.current = false
+      setResizing(false)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -69,18 +64,11 @@ export default function App() {
 
   return (
     <div className="app-root">
-      <Toolbar
-        onConnect={() => setShowConnect(true)}
-        isConnected={statusInfo.status === 'connected'}
-      />
+      <Toolbar onConnect={() => setShowConnect(true)} />
 
       <div className="app-body">
         {/* Sidebar */}
-        <div
-          className="sidebar"
-          ref={sidebarRef}
-          style={{ width: sidebarWidth }}
-        >
+        <div className="sidebar" style={{ width: sidebarWidth }}>
           <div className="sidebar-header">
             <TopicFilter />
           </div>
@@ -91,17 +79,16 @@ export default function App() {
 
         {/* Resize handle */}
         <div
-          className={`resize-handle${isResizing.current ? ' active' : ''}`}
+          className={`resize-handle${resizing ? ' active' : ''}`}
           onMouseDown={startResize}
         />
 
         {/* Main panel */}
         <div className="main-panel">
-          {selectedTopic ? (
+          {hasSelection ? (
             <div className="panel-sections">
               <MessageDetail />
               <MessageHistory />
-              <PublishPanel />
             </div>
           ) : (
             <div className="main-panel-empty">
@@ -113,6 +100,7 @@ export default function App() {
               <p>Select a topic from the tree to inspect</p>
             </div>
           )}
+          <PublishPanel />
         </div>
       </div>
 

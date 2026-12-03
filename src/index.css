@@ -2,9 +2,6 @@
    MQTT Explorer – Global Design System
    ============================================================ */
 
-/* Google Fonts */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 /* ---- CSS Variables ---- */
 :root {
   /* Palette */
@@ -176,6 +173,9 @@ body {
   user-select: none;
 }
 
+/* Los datos recibidos sí se pueden seleccionar */
+.payload-box, .history-payload, .panel-title { user-select: text; }
+
 /* ---- Scrollbars ---- */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -198,8 +198,6 @@ body {
   flex-direction: column;
   height: 100%;
   background: var(--bg-base);
-  /* macOS title bar inset */
-  padding-top: 0;
 }
 
 .app-body {
@@ -214,11 +212,10 @@ body {
   display: flex;
   align-items: center;
   height: var(--toolbar-height);
-  padding: 0 16px 0 80px; /* 80px left for traffic lights */
+  padding: 0 16px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   gap: 12px;
-  -webkit-app-region: drag;
   flex-shrink: 0;
   z-index: 100;
 }
@@ -227,7 +224,6 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  -webkit-app-region: no-drag;
 }
 
 .toolbar-logo svg {
@@ -244,13 +240,21 @@ body {
   letter-spacing: -0.3px;
 }
 
+.toolbar-version {
+  font-size: 10px;
+  color: var(--text-muted);
+  /* Alineada visualmente con la base del título */
+  align-self: center;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+
 .toolbar-spacer { flex: 1; }
 
 .toolbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  -webkit-app-region: no-drag;
 }
 
 /* ---- Buttons ---- */
@@ -322,7 +326,7 @@ body {
 .sidebar {
   width: var(--sidebar-width);
   min-width: 220px;
-  max-width: 480px;
+  max-width: 600px;
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
@@ -679,7 +683,9 @@ body {
   background: var(--bg-surface);
   transition: opacity var(--transition-fast), background var(--transition-fast);
 }
-.payload-box-wrapper:hover .payload-copy-btn { opacity: 1; }
+.payload-box-wrapper { position: relative; }
+.payload-box-wrapper:hover .payload-copy-btn,
+.payload-copy-btn:focus-visible { opacity: 1; }
 
 /* JSON syntax highlighting */
 .json-key    { color: var(--json-key); }
@@ -728,14 +734,6 @@ body {
   background: var(--accent-dim);
 }
 
-/* ---- Chart ---- */
-.chart-section {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-surface);
-  flex-shrink: 0;
-}
-
 .section-title {
   font-size: var(--font-size-xs);
   font-weight: 600;
@@ -743,11 +741,6 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.8px;
   margin-bottom: 10px;
-}
-
-.chart-container {
-  height: 120px;
-  position: relative;
 }
 
 /* ---- Message History ---- */
@@ -1068,6 +1061,7 @@ body {
   display: flex;
   overflow: hidden;
   flex: 1;
+  min-height: 0;
 }
 
 .dialog-profiles {
@@ -1119,7 +1113,22 @@ body {
   white-space: nowrap;
 }
 
+.profile-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+
 .profile-delete {
+  display: flex;
+  background: none;
+  border: none;
   opacity: 0;
   transition: opacity var(--transition-fast);
   color: var(--text-muted);
@@ -1128,7 +1137,8 @@ body {
   border-radius: 3px;
   flex-shrink: 0;
 }
-.profile-item:hover .profile-delete { opacity: 1; }
+.profile-item:hover .profile-delete,
+.profile-delete:focus-visible { opacity: 1; }
 .profile-delete:hover { color: var(--text-danger); background: rgba(248,81,73,0.1); }
 
 .dialog-form {
@@ -1139,6 +1149,7 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+.dialog-form > * { flex-shrink: 0; }
 
 .form-group-title {
   font-size: var(--font-size-xs);
@@ -1224,77 +1235,92 @@ body {
 .banner-success { background: rgba(63,185,80,0.1); color: var(--text-success); border: 1px solid rgba(63,185,80,0.2); }
 .banner-warning { background: rgba(210,153,34,0.1); color: var(--text-warning); border: 1px solid rgba(210,153,34,0.2); }
 
-/* ---- TLS Certificate Section ---- */
-.tls-section-header {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: var(--accent);
-  text-transform: uppercase;
-  letter-spacing: 0.7px;
-  padding: 6px 10px;
-  background: var(--accent-dim);
-  border: 1px solid rgba(0, 212, 170, 0.18);
-  border-radius: var(--radius-sm);
-  margin-bottom: 2px;
-}
+/* ---- Estados y avisos ---- */
+.banner-info { background: var(--accent-dim); color: var(--text-secondary); border: 1px solid var(--border-strong); }
+.dialog-error { margin: 8px 24px 0; }
 
-.cert-picker {
+.check-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 6px 8px 6px 10px;
-  min-height: 36px;
-  transition: border-color var(--transition-fast);
-}
-.cert-picker:focus-within {
-  border-color: var(--accent);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
-.cert-picker-info {
-  flex: 1;
+.tree-node-name--empty { color: var(--text-muted); font-style: italic; }
+
+.publish-readonly {
   display: flex;
+  gap: 12px;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.cert-badge {
-  font-size: 10px;
-  font-weight: 700;
-  font-family: var(--font-mono);
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--accent-dim);
-  color: var(--accent);
-  border: 1px solid rgba(0, 212, 170, 0.25);
-  flex-shrink: 0;
-  letter-spacing: 0.5px;
-}
-
-.cert-filename {
   font-size: var(--font-size-xs);
-  color: var(--text-primary);
+  color: var(--text-secondary);
+}
+.publish-readonly .section-title { margin-bottom: 0; }
+
+.main-panel-empty { min-height: 0; }
+
+.status-label {
+  max-width: 340px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.cert-placeholder {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
-  font-style: italic;
+.status-warning {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-warning);
 }
 
-.cert-picker-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+.btn:disabled,
+.format-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* ---- Foco visible para navegación con teclado ---- */
+:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 1px;
+}
+.toggle input:focus-visible ~ .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- Pantallas estrechas ---- */
+@media (max-width: 720px) {
+  .toolbar { padding: 0 8px; gap: 8px; }
+  .toolbar-title { display: none; }
+
+  .app-body { flex-direction: column; }
+  .sidebar {
+    width: 100% !important;
+    min-width: 0;
+    max-width: none;
+    height: 40%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .resize-handle { display: none; }
+  .main-panel { min-height: 0; overflow-y: auto; }
+  .panel-sections { flex: none; overflow: visible; }
+  .history-section { flex: none; height: 240px; }
+
+  .message-detail-meta .format-selector { margin-left: 0; }
+  .payload-copy-btn { opacity: 1; }
+
+  .status-bar { gap: 8px; padding: 0 8px; }
+  .status-url { display: none; }
+  .status-label { max-width: 110px; }
+
+  .dialog { max-width: 100vw; max-height: 100vh; width: 100%; }
+  .dialog-body { flex-direction: column; }
+  .dialog-profiles {
+    width: 100%;
+    max-height: 130px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .profile-delete { opacity: 1; }
+  .form-row-2, .form-row-3 { grid-template-columns: 1fr; }
+  .dialog-form { padding: 12px 16px; }
 }

@@ -28,14 +28,9 @@ export const useThemeStore = create<ThemeStore>((set) => ({
 
 export function applyTheme(mode: ThemeMode) {
   const root = document.documentElement
-  let activeTheme: 'light' | 'dark' = 'dark'
-
-  if (mode === 'system') {
-    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    activeTheme = isDark ? 'dark' : 'light'
-  } else {
-    activeTheme = mode
-  }
+  const activeTheme = mode !== 'system'
+    ? mode
+    : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 
   root.setAttribute('data-theme', activeTheme)
 }
