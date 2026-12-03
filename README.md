@@ -15,6 +15,7 @@ Conecta directamente al broker MQTT mediante **WebSocket** (ws:// o wss://) usan
 | **Modo solo lectura** | Activado por defecto en cada perfil: impide publicar y borrar mensajes retenidos |
 | **Reconexión** | Si se pierde la conexión se conservan los datos y se reintenta; el botón *Disconnect* detiene los reintentos |
 | **Árbol de topics** | Vista jerárquica, colapsable y manejable con teclado |
+| **Resaltado de actividad** | La fila que recibe un mensaje se ilumina un par de segundos; en una rama cerrada, la carpeta visible más cercana al topic |
 | **Métricas en árbol** | Nodos con hijos: topics descendientes y mensajes del subárbol. Hojas: mensajes recibidos |
 | **Detalle y formato** | JSON y XML indentados y coloreados sin alterar los datos; los payloads binarios se muestran en hexadecimal |
 | **Historial** | Hasta 200 mensajes por topic, con diferencias respecto al anterior |

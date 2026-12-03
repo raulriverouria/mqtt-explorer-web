@@ -50,6 +50,8 @@ Revisión de seguridad, estabilidad y rendimiento de la aplicación.
 
 ### Añadido
 
+- La fila de un topic que recibe un mensaje se ilumina suavemente y se desvanece en unos dos segundos. Si el topic está en una rama cerrada, se ilumina la carpeta visible más cercana a él (la más profunda). Una carpeta abierta solo se ilumina por sus propios mensajes. El tono es el verde azulado de la app de macOS, también en el tema claro.
+- Sin conexión, el árbol vacío indica *Not connected* en lugar de *No topics received yet.*
 - Versión de la aplicación (`v.AAAAMMDD`) junto al título. En la imagen Docker es la fecha en que se construye (zona `Europe/Madrid`, configurable con `--build-arg BUILD_TZ=...`); fuera de Docker, la escrita en `src/version.ts`.
 - Campo **WebSocket Path** en los perfiles de conexión.
 - Opciones **Remember password** y **Read-only** en el diálogo de conexión.

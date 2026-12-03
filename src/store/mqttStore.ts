@@ -87,7 +87,7 @@ function addToHistory(history: History, batch: MqttMessage[]) {
  * Aplica un lote de mensajes al árbol copiando solo los nodos afectados, de modo
  * que los nodos sin cambios conservan su identidad y no se vuelven a pintar.
  */
-function applyToTree(tree: Tree, batch: MqttMessage[], totalTopics: number) {
+function applyToTree(tree: Tree, batch: MqttMessage[], totalTopics: number, now = Date.now()) {
   const newTree = new Map(tree)
   const owned = new Set<TopicNode>()
   const accepted: MqttMessage[] = []
@@ -124,8 +124,11 @@ function applyToTree(tree: Tree, batch: MqttMessage[], totalTopics: number) {
         level.set(part, node)
       }
       node.messageCount += 1
-      if (i === parts.length - 1) node.latestMessage = msg
-      else if (isNewTopic) node.topicCount += 1
+      node.lastSubtreeMessage = now
+      if (i === parts.length - 1) {
+        node.latestMessage = msg
+        node.lastOwnMessage = now
+      } else if (isNewTopic) node.topicCount += 1
       level = node.children
     }
     if (isNewTopic) topics++

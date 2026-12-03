@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 import { useMqttStore } from '../store/mqttStore'
 import { previewPayload } from '../lib/format'
 import type { TopicNode } from '../types'
@@ -30,6 +30,30 @@ function focusSibling(row: HTMLElement, step: number) {
   rows[rows.indexOf(row) + step]?.focus()
 }
 
+/** Duración del resaltado: se mantiene el primer 30 % y después se desvanece */
+const FLASH_MS = 2000
+
+/**
+ * Ilumina la fila cuando llega un mensaje. Solo depende de lo antiguo que es,
+ * así que una fila que aparece, se abre o se cierra muestra lo que quede.
+ */
+function ActivityFlash({ arrival }: { arrival?: number }) {
+  const ref = useRef<HTMLSpanElement>(null)
+
+  useLayoutEffect(() => {
+    if (arrival === undefined) return
+    const age = Date.now() - arrival
+    if (age >= FLASH_MS) return
+    const animation = ref.current?.animate([{ opacity: 1 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], {
+      duration: FLASH_MS,
+    })
+    if (animation) animation.currentTime = age
+    return () => animation?.cancel()
+  }, [arrival])
+
+  return <span ref={ref} className="tree-node-flash" aria-hidden="true" />
+}
+
 // Memorizado: el store solo cambia la identidad de los nodos afectados
 const TreeNodeComponent = memo(function TreeNodeComponent({ node, depth, filter }: TreeNodeProps) {
   const isSelected = useMqttStore((s) => s.selectedTopic === node.fullPath)
@@ -39,6 +63,9 @@ const TreeNodeComponent = memo(function TreeNodeComponent({ node, depth, filter 
   const hasChildren = node.children.size > 0
   const isExpanded = filter ? true : node.isExpanded
   const visibleChildren = hasChildren && isExpanded ? visibleNodes(node.children, filter) : []
+  // Una rama abierta solo se ilumina por sus propios mensajes (los demás
+  // iluminan su fila); una cerrada, por todo lo que oculta
+  const arrival = hasChildren && isExpanded ? node.lastOwnMessage : node.lastSubtreeMessage
   const shortValue = node.latestMessage
     ? node.latestMessage.isBinary ? '(binary)' : previewPayload(node.latestMessage.payload)
     : ''
@@ -69,6 +96,7 @@ const TreeNodeComponent = memo(function TreeNodeComponent({ node, depth, filter 
         aria-selected={isSelected}
         aria-expanded={hasChildren ? isExpanded : undefined}
       >
+        <ActivityFlash arrival={arrival} />
         <span
           className={`tree-node-toggle ${!hasChildren ? 'leaf' : isExpanded ? 'expanded' : ''}`}
           onClick={handleToggleClick}
@@ -126,6 +154,7 @@ export default function TopicTree() {
   const topicTree = useMqttStore((s) => s.topicTree)
   const filter = useMqttStore((s) => s.filterText.toLowerCase())
   const resetCounts = useMqttStore((s) => s.resetCounts)
+  const isActive = useMqttStore((s) => ['connecting', 'connected', 'reconnecting'].includes(s.statusInfo.status))
 
   const rootNodes = visibleNodes(topicTree, filter)
 
@@ -156,7 +185,7 @@ export default function TopicTree() {
         </div>
       ) : (
         <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: 'var(--font-size-xs)' }}>
-          {topicTree.size > 0 ? 'No topics match the filter.' : 'No topics received yet.'}
+          {topicTree.size > 0 ? 'No topics match the filter.' : isActive ? 'No topics received yet.' : 'Not connected'}
         </div>
       )}
     </div>

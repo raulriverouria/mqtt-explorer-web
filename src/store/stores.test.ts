@@ -95,6 +95,26 @@ describe('mqttStore', () => {
     expect(findNode(limited.topicTree, 'a')?.latestMessage).toBeDefined()
   })
 
+  it('anota cuándo llega cada mensaje para resaltar la fila visible', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_000)
+      receive(message('casa'), message('casa/cocina/temperatura'))
+      vi.setSystemTime(5_000)
+      const { topicTree } = receive(message('casa/cocina/temperatura'))
+      const casa = findNode(topicTree, 'casa')!
+      const cocina = findNode(topicTree, 'casa/cocina')!
+      const leaf = findNode(topicTree, 'casa/cocina/temperatura')!
+
+      // Todo el camino sabe que ha llegado algo por debajo
+      expect([casa, cocina, leaf].map((n) => n.lastSubtreeMessage)).toEqual([5_000, 5_000, 5_000])
+      // Solo el topic que recibe el mensaje lo anota como propio
+      expect([casa, cocina, leaf].map((n) => n.lastOwnMessage)).toEqual([1_000, undefined, 5_000])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('descarta los mensajes pendientes al limpiar', () => {
     useMqttStore.getState().enqueueMessage(message('old'))
     useMqttStore.getState().clearAll()

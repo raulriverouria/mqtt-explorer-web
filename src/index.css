@@ -17,6 +17,7 @@
   --accent-dim:     rgba(0, 212, 170, 0.12);
   --accent-glow:    rgba(0, 212, 170, 0.25);
   --accent-text:    #00d4aa;
+  --activity-bg:    rgba(0, 212, 170, 0.18);  /* fila que recibe un mensaje */
 
   /* Text */
   --text-primary:   #e6edf3;
@@ -88,6 +89,8 @@
   --accent-dim:     rgba(2, 132, 199, 0.1);
   --accent-glow:    rgba(2, 132, 199, 0.25);
   --accent-text:    #0284c7;
+  /* Verde azulado: el acento azul se confundiría con la fila seleccionada */
+  --activity-bg:    rgba(0, 122, 99, 0.15);
 
   /* Text */
   --text-primary:   #1f2328;
@@ -397,6 +400,19 @@ body {
   width: max-content;
   min-width: calc(100% - 8px);
   box-sizing: border-box;
+  position: relative;
+  isolation: isolate;
+}
+
+/* Resaltado al llegar un mensaje: sobre el fondo de la fila y bajo el texto */
+.tree-node-flash {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--activity-bg);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .tree-node-row:hover {

@@ -89,7 +89,7 @@ src/
 
 ### `TopicNode`
 
-`name`, `fullPath`, `children`, `latestMessage?`, `messageCount` (mensajes del subárbol), `topicCount` (descendientes que han recibido algún mensaje), `isExpanded`.
+`name`, `fullPath`, `children`, `latestMessage?`, `messageCount` (mensajes del subárbol), `topicCount` (descendientes que han recibido algún mensaje), `isExpanded`, `lastOwnMessage?` y `lastSubtreeMessage?` (hora del último mensaje propio y del subárbol, para el resaltado).
 
 Un topic puede tener niveles vacíos (`/a` tiene un primer nivel `""`), así que `""` es una ruta válida y la ausencia de selección se representa con `null`.
 
@@ -169,7 +169,7 @@ Tema `system`, `light` o `dark`, aplicado en el atributo `data-theme` de `<html>
 | `App` | Registra los callbacks del cliente, redimensionado de la barra lateral y layout |
 | `ConnectionDialog` | Perfiles y formulario. El formulario se inicializa solo al montar |
 | `Toolbar` | Tema y botón Connect/Disconnect (Disconnect también al conectar y reconectar) |
-| `TopicTree` | Árbol memorizado, filtro y teclado (flechas, Enter, espacio) |
+| `TopicTree` | Árbol memorizado, filtro, teclado (flechas, Enter, espacio) y resaltado de actividad (Web Animations API, según la antigüedad del mensaje) |
 | `TopicFilter` | Filtro de topics (`⌘K` / `Ctrl+K`) |
 | `MessageDetail` | Último mensaje, formato, copiar y borrar retenido (con confirmación) |
 | `MessageHistory` | Historial; cada fila está memorizada |

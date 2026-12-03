@@ -47,6 +47,10 @@ export interface TopicNode {
   /** Descendientes que han recibido algún mensaje */
   topicCount: number
   isExpanded: boolean
+  /** Cuándo llegó el último mensaje de este mismo topic (ms) */
+  lastOwnMessage?: number
+  /** Cuándo llegó el último mensaje de este topic o de un descendiente (ms) */
+  lastSubtreeMessage?: number
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error'
